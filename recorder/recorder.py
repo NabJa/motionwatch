@@ -35,19 +35,20 @@ MAX_PROBE = 10          # highest camera index to probe during auto-detection
 
 def _find_camera() -> int | None:
     """
-    Probe camera indices 0‥MAX_PROBE and return the first one that opens.
-    Suppresses OpenCV's own warnings during probing by temporarily redirecting
-    stderr is not possible cleanly, so we just try silently via isOpened().
+    Probe camera indices 0‥MAX_PROBE using the MSMF backend.
+    Returns the first index that opens and delivers a valid frame.
     """
-    # Suppress the noisy V4L2 / FFMPEG warnings while probing
     os.environ.setdefault("OPENCV_LOG_LEVEL", "SILENT")
 
     for idx in range(MAX_PROBE):
-        cap = cv2.VideoCapture(idx)
-        opened = cap.isOpened()
-        cap.release()
-        if opened:
-            return idx
+        cap = cv2.VideoCapture(idx, cv2.CAP_MSMF)
+        if cap.isOpened():
+            ret, _ = cap.read()
+            cap.release()
+            if ret:
+                return idx
+        else:
+            cap.release()
     return None
 
 
