@@ -1,6 +1,5 @@
 """Tests for recorder/capture.py — camera open strategy selection."""
 
-from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
@@ -74,6 +73,23 @@ def test_open_camera_falls_back_to_winrt_when_msmf_read_fails(mock_vc, mock_winr
     from recorder.capture import open_camera
     with open_camera(0) as cap:
         assert cap.backend == "winrt"
+
+
+@patch("recorder.capture._WinRTCapture")
+@patch("recorder.capture.cv2.VideoCapture")
+def test_open_camera_releases_msmf_when_read_fails(mock_vc, mock_winrt):
+    """When MSMF opens but the test read fails, the underlying cap is released before WinRT fallback."""
+    inner_cap = _mock_cap(opened=True, read_ok=False)
+    mock_vc.return_value = inner_cap
+    winrt_cap = MagicMock()
+    winrt_cap.backend = "winrt"
+    mock_winrt.return_value = winrt_cap
+
+    from recorder.capture import open_camera
+    with open_camera(0) as cap:
+        pass
+
+    inner_cap.release.assert_called_once()
 
 
 @patch("recorder.capture._WinRTCapture", side_effect=RuntimeError("winrt init failed"))
