@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "motionwatch"
+version = "0.1.0"
+description = "Privacy-first desk movement monitor"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "numpy>=2.4.3",
+    "opencv-python>=4.13.0.92",
+    "pandas>=2.3.3",
+    "plotly>=6.6.0",
+    "streamlit>=1.55.0",
+    "hatchling>=1.27.0",
+]
+
+[project.scripts]
+recorder  = "recorder.recorder:run"
+dashboard = "dashboard.main:run"
+
+[tool.hatch.build.targets.wheel]
+packages = ["recorder", "dashboard"]
