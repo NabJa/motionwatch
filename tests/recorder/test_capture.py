@@ -102,3 +102,24 @@ def test_open_camera_raises_when_both_fail(mock_vc, mock_winrt):
     with pytest.raises(RuntimeError, match="Could not open camera"):
         with open_camera(0):
             pass
+
+
+# ---------------------------------------------------------------------------
+# _WinRTCapture — frame conversion (platform-independent unit)
+# ---------------------------------------------------------------------------
+
+def test_winrt_bgra_to_bgr_conversion():
+    """
+    The BGRA→BGR conversion used inside _WinRTCapture.read() produces a
+    correctly shaped BGR array from a synthetic BGRA bytearray.
+    """
+    import cv2
+    H, W = 4, 4
+    # Synthetic BGRA8 data: blue=10, green=20, red=30, alpha=255
+    bgra_bytes = bytearray([10, 20, 30, 255] * H * W)
+    arr = np.frombuffer(bgra_bytes, dtype=np.uint8).reshape(H, W, 4)
+    bgr = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+    assert bgr.shape == (H, W, 3)
+    assert bgr[0, 0, 0] == 10   # blue
+    assert bgr[0, 0, 1] == 20   # green
+    assert bgr[0, 0, 2] == 30   # red

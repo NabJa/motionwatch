@@ -76,13 +76,121 @@ def open_camera(index: int) -> Generator[_MSMFCapture | "_WinRTCapture", None, N
 
 
 class _WinRTCapture:
-    """Placeholder — implemented in Task 4."""
+    """
+    WinRT MediaCapture wrapper with SharedReadOnly mode.
+
+    Uses a dedicated background thread with a persistent STA asyncio event loop.
+    Microsoft requires MediaCapture.initialize_async to run on an STA thread.
+    The caller (main recorder thread, MTA) dispatches async setup calls via
+    run_coroutine_threadsafe(...).result() — safe because the caller is MTA.
+    Per-frame reads use try_acquire_latest_frame() which is synchronous.
+    """
 
     backend: str = "winrt"
 
     def __init__(self, index: int) -> None:
-        raise NotImplementedError("_WinRTCapture not yet implemented")
+        # Import lazily — only reached on Windows when MSMF fails
+        import winrt.windows.media.capture as wmc
+        import winrt.windows.media.capture.frames as wmcf
+        import winrt.windows.graphics.imaging as wgi
 
-    def read(self) -> tuple[bool, np.ndarray | None]: ...
+        self._wmc = wmc
+        self._wmcf = wmcf
+        self._wgi = wgi
 
-    def release(self) -> None: ...
+        # Start a dedicated STA event loop thread for all WinRT async calls
+        self._loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(
+            target=self._run_loop, daemon=True, name="winrt-camera"
+        )
+        self._thread.start()
+
+        # Initialise MediaCapture on the STA thread
+        self._reader = self._dispatch(self._init_async(index))
+
+    def _run_loop(self) -> None:
+        """Thread target: initialise STA apartment and run the event loop."""
+        import winrt
+        try:
+            winrt.init_apartment(winrt.ApartmentType.STA)
+        except AttributeError:
+            try:
+                winrt.init_apartment()
+            except Exception:
+                pass
+        self._loop.run_forever()
+
+    def _dispatch(self, coro):
+        """Run a coroutine on the STA loop from the calling MTA thread."""
+        return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
+
+    async def _init_async(self, index: int):
+        """Async setup: enumerate source groups, init MediaCapture, start reader."""
+        wmc = self._wmc
+        wmcf = self._wmcf
+        wgi = self._wgi
+
+        # 1. Enumerate frame source groups and select by index
+        groups = await wmcf.MediaFrameSourceGroup.find_all_async()
+        if index >= len(groups):
+            raise RuntimeError(
+                f"No MediaFrameSourceGroup at index {index} "
+                f"(found {len(groups)} group(s))"
+            )
+        group = groups[index]
+
+        # 2. Initialise MediaCapture in SharedReadOnly mode via source group
+        settings = wmc.MediaCaptureInitializationSettings()
+        settings.sharing_mode = wmc.MediaCaptureSharingMode.SHARED_READ_ONLY
+        settings.source_group = group
+
+        mc = wmc.MediaCapture()
+        await mc.initialize_async(settings)
+
+        # 3. Find the first COLOR frame source
+        color_source = None
+        for source in mc.frame_sources.values():
+            if source.info.source_kind == wmcf.MediaFrameSourceKind.COLOR:
+                color_source = source
+                break
+        if color_source is None:
+            raise RuntimeError("No COLOR frame source found in source group")
+
+        # 4. Create and start a MediaFrameReader producing BGRA8 software bitmaps
+        reader = await mc.create_frame_reader_async(
+            color_source, wgi.BitmapPixelFormat.BGRA8
+        )
+        await reader.start_async()
+        return reader
+
+    def read(self) -> tuple[bool, np.ndarray | None]:
+        """
+        Acquire the latest available frame synchronously.
+
+        Returns (True, bgr_frame) on success, (False, None) if no frame yet.
+        """
+        frame_ref = self._reader.try_acquire_latest_frame()
+        if frame_ref is None:
+            return False, None
+        vmf = frame_ref.video_media_frame
+        if vmf is None:
+            return False, None
+
+        bmp = vmf.software_bitmap
+        buf = bytearray(bmp.pixel_width * bmp.pixel_height * 4)
+        bmp.copy_to_buffer(buf)
+
+        arr = np.frombuffer(buf, dtype=np.uint8).reshape(
+            bmp.pixel_height, bmp.pixel_width, 4
+        )
+        frame = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+        return True, frame
+
+    def release(self) -> None:
+        """Stop the frame reader and shut down the background event loop."""
+        try:
+            self._dispatch(self._reader.stop_async())
+        except Exception:
+            pass
+        self._loop.call_soon_threadsafe(self._loop.stop)
+        self._thread.join(timeout=3.0)
