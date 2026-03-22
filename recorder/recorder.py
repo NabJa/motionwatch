@@ -22,11 +22,13 @@ try:
     # Installed as a package (uv run recorder)
     from recorder.movement import compute_movement_score
     from recorder.database import insert_score
+    from recorder.capture import open_camera
 except ImportError:
     # Direct execution: python recorder/recorder.py
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from movement import compute_movement_score  # type: ignore[no-redef]
     from database import insert_score            # type: ignore[no-redef]
+    from capture import open_camera              # type: ignore[no-redef]
 
 SAMPLE_INTERVAL = 1.0   # seconds between samples
 LOG_EVERY = 10          # print a status line every N samples
@@ -81,57 +83,48 @@ def run() -> None:
             print("[ERROR] No accessible camera detected.")
             print()
             print("Troubleshooting tips:")
-            print("  • On WSL2: USB cameras require usbipd passthrough.")
-            print("    See: https://learn.microsoft.com/en-us/windows/wsl/connect-usb")
             print("  • Try a specific index:  uv run recorder --camera 0")
-            print("  • List devices:          ls /dev/video*")
+            print("  • List devices:          Get-PnpDevice -Class Camera  (PowerShell)")
             sys.exit(1)
         print(f"found camera {camera_index}.")
 
-    cap = cv2.VideoCapture(camera_index, cv2.CAP_V4L2)
-    if not cap.isOpened():
-        print(f"[ERROR] Camera index {camera_index} could not be opened.")
-        sys.exit(1)
-
-    # Force MJPEG format — required for reliable streaming over USB/IP (WSL2).
-    # The default YUV format often causes select() timeouts in this setup.
-    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-
-    print("MotionWatch recorder started.  Press Ctrl+C to stop.")
-    print(f"  Camera          : index {camera_index}")
-    print(f"  Sample interval : {SAMPLE_INTERVAL}s")
-    print(f"  Database        : data/movement.db")
-    print()
-
-    avg = None
     n = 0
-
     try:
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                print("[WARN] Frame capture failed — retrying…")
-                time.sleep(0.5)
-                continue
+        with open_camera(camera_index) as cap:
+            print("MotionWatch recorder started.  Press Ctrl+C to stop.")
+            print(f"  Camera          : index {camera_index}")
+            print(f"  Backend         : {cap.backend}")
+            print(f"  Sample interval : {SAMPLE_INTERVAL}s")
+            print(f"  Database        : data/movement.db")
+            print()
 
-            score, avg = compute_movement_score(frame, avg)
+            avg = None
 
-            # Skip the very first sample (EMA warm-up, score is always 0)
-            if n > 0:
-                insert_score(score)
+            while True:
+                ret, frame = cap.read()
+                if not ret:
+                    print("[WARN] Frame capture failed — retrying…")
+                    time.sleep(0.5)
+                    continue
 
-            n += 1
-            if n % LOG_EVERY == 0:
-                ts = time.strftime("%H:%M:%S")
-                print(f"[{ts}] sample={n:>6}  score={score:7.3f}")
+                score, avg = compute_movement_score(frame, avg)
 
-            time.sleep(SAMPLE_INTERVAL)
+                # Skip the very first sample (EMA warm-up, score is always 0)
+                if n > 0:
+                    insert_score(score)
 
+                n += 1
+                if n % LOG_EVERY == 0:
+                    ts = time.strftime("%H:%M:%S")
+                    print(f"[{ts}] sample={n:>6}  score={score:7.3f}")
+
+                time.sleep(SAMPLE_INTERVAL)
+
+    except RuntimeError as exc:
+        print(exc)
+        sys.exit(1)
     except KeyboardInterrupt:
         print(f"\nStopped after {n} samples.")
-    finally:
-        cap.release()
 
 
 if __name__ == "__main__":
