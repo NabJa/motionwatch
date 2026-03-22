@@ -116,8 +116,8 @@ class _WinRTCapture:
         except AttributeError:
             try:
                 winrt.init_apartment()
-            except Exception:
-                pass
+            except OSError:
+                pass  # Apartment already initialised — harmless
         self._loop.run_forever()
 
     def _dispatch(self, coro):
@@ -172,19 +172,24 @@ class _WinRTCapture:
         frame_ref = self._reader.try_acquire_latest_frame()
         if frame_ref is None:
             return False, None
-        vmf = frame_ref.video_media_frame
-        if vmf is None:
-            return False, None
+        try:
+            vmf = frame_ref.video_media_frame
+            if vmf is None:
+                return False, None
 
-        bmp = vmf.software_bitmap
-        buf = bytearray(bmp.pixel_width * bmp.pixel_height * 4)
-        bmp.copy_to_buffer(buf)
+            bmp = vmf.software_bitmap
+            try:
+                h, w = bmp.pixel_height, bmp.pixel_width
+                buf = bytearray(w * h * 4)
+                bmp.copy_to_buffer(buf)
+            finally:
+                bmp.close()
 
-        arr = np.frombuffer(buf, dtype=np.uint8).reshape(
-            bmp.pixel_height, bmp.pixel_width, 4
-        )
-        frame = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
-        return True, frame
+            arr = np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 4)
+            frame = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+            return True, frame
+        finally:
+            frame_ref.close()
 
     def release(self) -> None:
         """Stop the frame reader and shut down the background event loop."""
