@@ -100,13 +100,15 @@ class _WinRTCapture:
 
         # Start a dedicated STA event loop thread for all WinRT async calls
         self._loop = asyncio.new_event_loop()
+        self._loop_ready = threading.Event()
         self._thread = threading.Thread(
             target=self._run_loop, daemon=True, name="winrt-camera"
         )
         self._thread.start()
+        self._loop_ready.wait(timeout=5.0)  # wait for loop to be running
 
         # Initialise MediaCapture on the STA thread
-        self._reader = self._dispatch(self._init_async(index))
+        self._reader, self._mc = self._dispatch(self._init_async(index))
 
     def _run_loop(self) -> None:
         """Thread target: initialise STA apartment and run the event loop."""
@@ -118,6 +120,7 @@ class _WinRTCapture:
                 winrt.init_apartment()
             except OSError:
                 pass  # Apartment already initialised — harmless
+        self._loop_ready.set()
         self._loop.run_forever()
 
     def _dispatch(self, coro):
@@ -161,7 +164,7 @@ class _WinRTCapture:
             color_source, wgi.BitmapPixelFormat.BGRA8
         )
         await reader.start_async()
-        return reader
+        return reader, mc
 
     def read(self) -> tuple[bool, np.ndarray | None]:
         """
@@ -176,15 +179,16 @@ class _WinRTCapture:
             vmf = frame_ref.video_media_frame
             if vmf is None:
                 return False, None
-
-            bmp = vmf.software_bitmap
             try:
-                h, w = bmp.pixel_height, bmp.pixel_width
-                buf = bytearray(w * h * 4)
-                bmp.copy_to_buffer(buf)
+                bmp = vmf.software_bitmap
+                try:
+                    h, w = bmp.pixel_height, bmp.pixel_width
+                    buf = bytearray(w * h * 4)
+                    bmp.copy_to_buffer(buf)
+                finally:
+                    bmp.close()
             finally:
-                bmp.close()
-
+                vmf.close()
             arr = np.frombuffer(buf, dtype=np.uint8).reshape(h, w, 4)
             frame = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
             return True, frame
@@ -195,6 +199,10 @@ class _WinRTCapture:
         """Stop the frame reader and shut down the background event loop."""
         try:
             self._dispatch(self._reader.stop_async())
+        except Exception:
+            pass
+        try:
+            self._mc.close()
         except Exception:
             pass
         self._loop.call_soon_threadsafe(self._loop.stop)
