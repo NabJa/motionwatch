@@ -23,3 +23,8 @@ dashboard = "dashboard.main:run"
 
 [tool.hatch.build.targets.wheel]
 packages = ["recorder", "dashboard"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.2",
+]
